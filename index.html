@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Pulso en tiempo real (frontend)</title>
+  <style>
+    :root{--bg:#0b132b;--card:#111833;--fg:#e0e6f8;--acc:#2dd4bf;}
+    *{box-sizing:border-box}
+    body{font-family:system-ui,Arial;background:var(--bg);color:var(--fg);margin:0;padding:20px}
+    .card{max-width:980px;margin:0 auto;background:var(--card);padding:18px;border-radius:16px;box-shadow:0 10px 30px rgba(0,0,0,.3)}
+    h1{margin:0 0 12px}
+    .row{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+    .grow{flex:1}
+    input,button{font:inherit}
+    input{padding:10px;border-radius:10px;border:1px solid #2c3559;background:var(--bg);color:var(--fg);min-width:320px}
+    button{padding:10px 14px;border:0;border-radius:12px;cursor:pointer;background:var(--acc);color:#082b2a}
+    .pill{padding:6px 10px;border-radius:999px;background:#1b2452;font-size:.9rem;opacity:.9}
+    #val{font-size:28px;font-weight:700}
+    #bpm{font-weight:800}
+    canvas{width:100%;height:360px}
+    .hint{opacity:.8;font-size:.9rem}
+  </style>
+  <script src="https://cdn.socket.io/4.7.2/socket.io.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+</head>
+<body>
+  <div class="card">
+    <h1>Sensor cardiaco (frontend online)</h1>
+
+    <!-- Selector/recuerdo de backend -->
+    <div class="row" style="margin-bottom:12px">
+      <label for="backend"><strong>Backend:</strong></label>
+      <input id="backend" placeholder="https://xxxx.trycloudflare.com">
+      <button id="connect">Conectar</button>
+      <span class="hint">Tip: también puedes abrir con <code>?backend=https://xxxx...</code></span>
+    </div>
+
+    <div class="row" style="margin-bottom:6px">
+      <div id="val">— V</div>
+      <span id="info" class="pill">Sin conectar</span>
+      <div class="grow"></div>
+      <div id="bpm">— BPM</div>
+    </div>
+
+    <canvas id="ch"></canvas>
+
+    <div class="row" style="margin-top:12px">
+      <button id="beep">Bip (200 ms)</button>
+      <span class="hint">Si no suena, revisa el buzzer en GPIO18 y el backend.</span>
+    </div>
+  </div>
+
+  <script>
+    // --- Utilidades de URL/localStorage ---
+    const qs = new URLSearchParams(location.search);
+    const qsBackend = qs.get('backend');
+    if (qsBackend) localStorage.setItem('pulso_backend', qsBackend);
+    const savedBackend = localStorage.getItem('pulso_backend') || '';
+    const backendInput = document.getElementById('backend');
+    backendInput.value = qsBackend || savedBackend;
+
+    // --- Gráfica ---
+    const N = 400;
+    const chart = new Chart(document.getElementById('ch'), {
+      type: 'line',
+      data: {
+        labels: Array.from({length:N}, (_,i)=> i-N),
+        datasets: [{ data: Array(N).fill(null), tension:.2, pointRadius:0, borderWidth:2 }]
+      },
+      options: {
+        animation: false,
+        scales: { x: { display:false }, y: { suggestedMin:0, suggestedMax:5.2 } },
+        plugins: { legend:{ display:false } }
+      }
+    });
+
+    const valEl = document.getElementById('val');
+    const infoEl = document.getElementById('info');
+    const bpmEl = document.getElementById('bpm');
+    const beepBtn = document.getElementById('beep');
+
+    let sock = null;
+    function connectTo(url){
+      url = (url||'').trim();
+      if(!/^https?:\/\//i.test(url)){
+        alert('Ingresa una URL válida (https://...)');
+        return;
+      }
+      localStorage.setItem('pulso_backend', url);
+      infoEl.textContent = 'Conectando…';
+      if (sock) { try { sock.close(); } catch(e){} sock = null; }
+
+      // Importante: usamos transporte WebSocket directo (sin polling)
+      sock = io(url, { transports: ['websocket'] });
+
+      sock.on('connect', () => {
+        // ok
+      });
+
+      sock.on('hello', d => {
+        infoEl.textContent = `Conectado (${d.hz} Hz)`;
+      });
+
+      sock.on('sensor', d => {
+        // v  = voltaje crudo; vf = señal filtrada (si el backend la envía)
+        const vPlot = (d.vf ?? d.v);
+        const arr = chart.data.datasets[0].data;
+        arr.push(vPlot); if (arr.length > N) arr.shift();
+        chart.update('none');
+
+        // Mostrar voltaje real con 3 decimales
+        if (typeof d.v === 'number') valEl.textContent = `${d.v.toFixed(3)} V`;
+      });
+
+      sock.on('bpm', d => {
+        bpmEl.textContent = (d && d.bpm) ? `${d.bpm} BPM` : '— BPM';
+      });
+
+      sock.on('connect_error', err => {
+        infoEl.textContent = 'Error de conexión';
+        console.error('connect_error', err);
+        alert('No se pudo conectar al backend.\nVerifica la URL o que el túnel esté activo.');
+      });
+
+      sock.on('disconnect', () => {
+        infoEl.textContent = 'Desconectado';
+      });
+    }
+
+    document.getElementById('connect').onclick = () => connectTo(backendInput.value);
+
+    // Botón Bip
+    beepBtn.onclick = () => { if (sock) sock.emit('beep', { ms:200 }); };
+
+    // Auto-conexión si hay backend guardado o en ?backend=
+    if (backendInput.value) connectTo(backendInput.value);
+  </script>
+</body>
+</html>
